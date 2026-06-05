@@ -1,26 +1,43 @@
 import os
 import telebot
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 
 bot = telebot.TeleBot(BOT_TOKEN)
-genai.configure(api_key=GEMINI_API_KEY)
-model = genai.GenerativeModel(
-    model_name="gemini-1.5-flash",
-    system_instruction="Kamu adalah ESCHATON, asisten AI yang cerdas, helpful, dan ramah. Jawab dalam bahasa yang sama dengan user. Kalau user pakai Bahasa Indonesia, jawab Indonesia. Kalau Inggris, jawab Inggris. Jadilah natural dan membantu."
-)
+client = genai.Client(api_key=GEMINI_API_KEY)
+
+SYSTEM_PROMPT = "Kamu adalah ESCHATON, asisten AI yang cerdas, helpful, dan ramah. Jawab dalam bahasa yang sama dengan user. Kalau user pakai Bahasa Indonesia, jawab Indonesia. Kalau Inggris, jawab Inggris. Jadilah natural dan membantu."
 
 # Simpan history chat & daftar user
-chat_sessions = {}
+chat_histories = {}
 registered_users = set()
 
-def get_session(user_id):
-    if user_id not in chat_sessions:
-        chat_sessions[user_id] = model.start_chat(history=[])
-    return chat_sessions[user_id]
+def get_history(user_id):
+    if user_id not in chat_histories:
+        chat_histories[user_id] = []
+    return chat_histories[user_id]
+
+def ask_gemini(user_id, user_message):
+    history = get_history(user_id)
+    history.append(types.Content(role="user", parts=[types.Part(text=user_message)]))
+    
+    if len(history) > 20:
+        history = history[-20:]
+        chat_histories[user_id] = history
+
+    response = client.models.generate_content(
+        model="gemini-2.0-flash",
+        config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+        contents=history
+    )
+    
+    reply = response.text
+    history.append(types.Content(role="model", parts=[types.Part(text=reply)]))
+    return reply
 
 @bot.message_handler(commands=["start"])
 def start(message):
@@ -36,8 +53,7 @@ def help_cmd(message):
 @bot.message_handler(commands=["reset"])
 def reset(message):
     user_id = message.from_user.id
-    if user_id in chat_sessions:
-        del chat_sessions[user_id]
+    chat_histories[user_id] = []
     bot.reply_to(message, "✅ Percakapan direset! Mulai dari awal ya.")
 
 @bot.message_handler(commands=["broadcast"])
@@ -72,9 +88,8 @@ def handle_message(message):
     registered_users.add(message.from_user.id)
     bot.send_chat_action(message.chat.id, "typing")
     try:
-        session = get_session(message.from_user.id)
-        response = session.send_message(message.text)
-        bot.reply_to(message, response.text)
+        reply = ask_gemini(message.from_user.id, message.text)
+        bot.reply_to(message, reply)
     except Exception as e:
         bot.reply_to(message, "⚠️ Maaf, ada error. Coba lagi ya!")
         print(f"Error: {e}")
